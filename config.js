@@ -17,4 +17,16 @@ window.MONITOR_CONFIG = {
   },
   // Reload from the Google Sheet this often (minutes). 0 = only on Refresh.
   AUTO_REFRESH_MINUTES: 5,
+  // Give up on a load after this many seconds (the page keeps what it last showed).
+  LOAD_TIMEOUT_SECONDS: 30,
+
+  // The earlier leadership report that "Why do two reports show different numbers?"
+  // reconciles. These figures come from that report, not from the workbook, so
+  // review them when a new report goes out. Set to null to hide the comparison.
+  LEADERSHIP_UPDATE: {
+    name: 'September 4 leadership update',
+    reportedCompletionRate: 93, // % the update called the year-to-date "completion rate"
+    comparedTarget: 90,         // % target the update compared it with
+    lastReviewed: '2026-12-05', // when these figures were last checked against the report
+  },
 };

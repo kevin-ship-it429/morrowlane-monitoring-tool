@@ -208,3 +208,12 @@ footer { color: var(--ink-2); font-size: 12px; margin-top: 30px; }
 .methods[open] > summary { margin-bottom: 8px; }
 .methods h3 { margin: 18px 0 6px; font-size: 15px; }
 .methods .card { border: 0; padding: 0; background: none; }
+
+/* ---------- status and refresh notices ---------- */
+.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+.notice-wrap { max-width: 1280px; margin: 0 auto; padding: 0 24px; }
+.notice-wrap:empty { display: none; }
+.notice-wrap .banner { margin: 12px 0 0; align-items: center; flex-wrap: wrap; }
+.notice-wrap .banner .btn { padding: 4px 10px; }
+.notice-wrap .banner .notice-text { flex: 1 1 320px; }
+@media (max-width: 640px) { .notice-wrap { padding-left: 14px; padding-right: 14px; } }

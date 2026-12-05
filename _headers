@@ -1,0 +1,25 @@
+# Netlify response headers. build.js copies this file into the publish folder (dist/).
+#
+# connect-src includes *.googleusercontent.com because the Google Sheet export
+# (docs.google.com/.../export?format=xlsx) redirects there.
+# style-src needs 'unsafe-inline' for the inline style attributes in the page
+# (series colour swatches, chart tooltip, a few spacing tweaks).
+
+/*
+  Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' https://docs.google.com https://*.googleusercontent.com; font-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; upgrade-insecure-requests
+  X-Frame-Options: DENY
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: strict-origin-when-cross-origin
+  Permissions-Policy: geolocation=(), camera=(), microphone=(), payment=(), usb=()
+  X-Robots-Tag: noindex, nofollow
+
+# The page itself is always revalidated, so a new deploy shows up at once.
+/
+  Cache-Control: no-cache
+/index.html
+  Cache-Control: no-cache
+
+# Scripts and styles have a content hash in their file name (build.js), so they
+# never change in place and can be cached for a year.
+/assets/*
+  Cache-Control: public, max-age=31536000, immutable

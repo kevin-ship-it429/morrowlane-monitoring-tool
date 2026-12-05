@@ -94,7 +94,7 @@
     const rowsFor = (mk, keys) => keys.map(k => data.perf[mk] && data.perf[mk][k]).filter(Boolean);
 
     // ---------- markets ----------
-    const coordCount = {};
+    const coordCount = Object.create(null); // keyed by market name
     for (const c of data.activity.rows) coordCount[c.market] = (coordCount[c.market] || 0) + 1;
 
     const markets = data.markets.map(mk => {
@@ -247,7 +247,7 @@
     // SLA is matched to Monthly Performance (the official source): within each market, every coordinator's
     // within-SLA share is scaled by (market SLA Met % ÷ the coordinators' combined within-SLA share) for the same months.
     // This keeps each coordinator's position relative to their peers and makes the market total agree with Monthly Performance.
-    const slaFactor = {};
+    const slaFactor = Object.create(null); // keyed by market name
     for (const mk of data.markets) {
       const cs = list.filter(c => c.market === mk);
       const logShare = ratio(sum(cs.map(c => c.ytd.withinSla).filter(isNum)), sum(cs.map(c => c.ytd.completed).filter(isNum)));
@@ -257,7 +257,7 @@
 
     const scored = list.map(c => {
       const { g, ytd, projected, visitPace } = c;
-      const slaPct = c.slaRaw * slaFactor[c.market];
+      const slaPct = c.slaRaw * (Object.hasOwn(slaFactor, c.market) ? slaFactor[c.market] : 1);
       // Each target is green (met), amber (watch) or red (off target), using the same bands as the table colours.
       const mOf = k => MEASURES.find(m => m.key === k);
       const bandsOf = {
@@ -276,7 +276,7 @@
     });
     list.length = 0; list.push(...scored);
 
-    const byMarket = {};
+    const byMarket = Object.create(null); // keyed by market name
     for (const c of list) (byMarket[c.market] = byMarket[c.market] || []).push(c);
 
     // Bonus = every coordinator who meets all 5 targets; there is no cap on the number of bonuses.

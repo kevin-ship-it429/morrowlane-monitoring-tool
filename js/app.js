@@ -5,7 +5,7 @@
   const { monthLabel } = window.MonitorData;
   const MX = window.MonitorMetrics;
   const $ = s => document.querySelector(s);
-  const state = { data: null, checks: null, M: null, file: null, coordFilter: 'All', timer: null };
+  const state = { data: null, checks: null, M: null, file: null, coordFilter: 'All', timer: null, loading: null };
 
   // ---------- formatting ----------
   const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -26,6 +26,14 @@
   const colorOf = mk => SERIES[state.data.markets.indexOf(mk)] || 'var(--ink-2)';
   const swatch = mk => `<i class="swatch" style="background:${colorOf(mk)}"></i>`;
   const list = a => (a.length === 0 ? 'none' : a.length === 1 ? a[0] : `${a.slice(0, -1).join(', ')} and ${a[a.length - 1]}`);
+  // First month that has 6 months of data (3 latest vs 3 before), e.g. "June 2026".
+  const trendStart = () => {
+    const first = state.data.months[0];
+    if (!first) return '';
+    const [y, m] = first.split('-').map(Number);
+    const d = new Date(y, m - 1 + 5, 1);
+    return monthLabel(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`, true);
+  };
   const range = keys => (keys.length ? `${monthLabel(keys[0]).split(' ')[0]}–${monthLabel(keys[keys.length - 1]).split(' ')[0]}` : '');
   // ---------- targets (read from the Goals tab, never typed in) ----------
   const measureOf = key => MX.MEASURES.find(m => m.key === key);
@@ -62,32 +70,115 @@
   const paceBands = () => `≥${num(MX.PACE.green * 100)}% / ${num(MX.PACE.amber * 100)}–${num(MX.PACE.green * 100)}% / <${num(MX.PACE.amber * 100)}%`;
 
   // ---------- loading ----------
-  async function load() {
+  const sourceText = d => (d.source.kind === 'google' ? 'Google Sheet (live)' : d.source.kind === 'local' ? `${d.source.label} (local test copy)` : `${d.source.label} (opened from your computer)`);
+  const timeText = d => d.source.loadedAt.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
+  const announce = msg => { $('#status').textContent = msg; };
+  const FALLBACK_HELP = 'Check your internet connection and use Refresh data to try again. You can also open a saved copy of the workbook with “Open workbook…”.';
+
+  // A message the user can act on. Reader errors are already written for users;
+  // anything else (a bug, a browser error) gets a general message.
+  function userMessage(err, timedOut) {
+    if (timedOut) return `The data took longer than ${cfg.LOAD_TIMEOUT_SECONDS || 30} seconds to load. ${FALLBACK_HELP}`;
+    const m = err && err.message;
+    return m && err.name !== 'TypeError' && err.name !== 'ReferenceError' ? m : `Something went wrong while reading the data. ${FALLBACK_HELP}`;
+  }
+
+  // Non-blocking notice above the page (refresh failures, live-data reminder). Text goes in via textContent.
+  function showNotice(kind, title, text, action) {
+    const wrap = $('#notice');
+    wrap.replaceChildren();
+    if (!title) return;
+    const box = document.createElement('div');
+    box.className = `banner ${kind}`;
+    const strong = document.createElement('strong');
+    strong.textContent = title;
+    const span = document.createElement('span');
+    span.className = 'notice-text';
+    span.textContent = text;
+    box.append(strong, span);
+    if (action) {
+      const b = document.createElement('button');
+      b.type = 'button'; b.className = 'btn btn-ghost'; b.textContent = action.label;
+      b.addEventListener('click', action.run);
+      box.append(b);
+    }
+    wrap.append(box);
+  }
+
+  // Loads the data. Only one load runs at a time: a second request while one is
+  // running is ignored. `file` is the workbook to open; omit it to reload the
+  // current source.
+  function load(file = state.file) {
+    if (state.loading) return state.loading;
+    state.loading = doLoad(file).finally(() => { state.loading = null; });
+    return state.loading;
+  }
+
+  async function doLoad(file) {
     const btn = $('#refresh');
+    const first = !state.data;
     btn.disabled = true; btn.textContent = 'Loading…';
+    const ctrl = new AbortController();
+    let timedOut = false;
+    const timer = setTimeout(() => { timedOut = true; ctrl.abort(); }, (cfg.LOAD_TIMEOUT_SECONDS || 30) * 1000);
     try {
-      const data = await window.MonitorData.load(cfg, state.file);
+      const data = await window.MonitorData.load(cfg, file, { signal: ctrl.signal });
+      if (timedOut) throw new Error('timeout');
+      const checks = MX.checks(data);
       state.data = data;
-      state.checks = MX.checks(data);
+      state.checks = checks;
+      state.file = file || null;
       // Always show the most recent month in the source (no month selector). Refresh picks up a newly added month.
       state.M = data.months[data.months.length - 1];
       $('#month').textContent = monthLabel(state.M, true);
-      const kind = data.source.kind === 'google' ? 'Google Sheet (live)' : data.source.kind === 'local' ? `${data.source.label} (local test copy)` : `${data.source.label} (opened from your computer)`;
-      $('#source').textContent = `Source: ${kind} · loaded ${data.source.loadedAt.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })}`;
+      $('#source').textContent = `Source: ${sourceText(data)} · loaded ${timeText(data)}`;
+      $('#live').hidden = !(state.file && cfg.GOOGLE_SHEET_ID);
       render();
+      if (state.file && cfg.GOOGLE_SHEET_ID) showNotice('info', 'Showing a workbook from your computer.', 'Automatic refresh is paused. Use live data to go back to the Google Sheet.', { label: 'Use live data', run: useLive });
+      else showNotice();
+      announce(`Data loaded through ${monthLabel(state.M, true)} from ${sourceText(data)}.`);
     } catch (err) {
-      console.error(err);
-      $('#app').innerHTML = `<div class="error"><strong>The data could not be loaded.</strong><p>${esc(err.message)}</p><p class="small">Use “Open workbook…” to choose the .xlsx file, or check the source settings in config.js.</p></div>`;
-      $('#source').textContent = 'Source: not loaded';
+      // Problems with the file or the Sheet are expected and explained on the page; anything else is a bug.
+      (err && err.name === 'WorkbookError' ? console.warn : console.error)(err);
+      const msg = userMessage(err, timedOut);
+      if (first) {
+        // Nothing to show yet: full error screen.
+        $('#app').innerHTML = `<div class="error"><strong>The data could not be loaded.</strong><p>${esc(msg)}</p></div>`;
+        $('#source').textContent = 'Source: not loaded';
+        announce('The data could not be loaded.');
+      } else {
+        // Keep the last good page; say what happened and offer a retry.
+        const what = file && file !== state.file ? `“${file.name}” could not be opened.` : 'The data could not be refreshed.';
+        showNotice('warn', what, `${msg} The page still shows the data loaded at ${timeText(state.data)}.`, { label: 'Try again', run: () => load(file) });
+        announce(`${what} Still showing the data loaded at ${timeText(state.data)}.`);
+      }
     } finally {
+      clearTimeout(timer);
       btn.disabled = false; btn.textContent = 'Refresh data';
     }
   }
 
+  function useLive() { return load(null); }
+
   // ---------- render ----------
+  // A selector (plus index) that finds the same control again after the page is rebuilt.
+  function focusKey(el) {
+    if (!el || el === document.body || !$('#app').contains(el)) return null;
+    const attrs = ['data-filter', 'data-goto-filter', 'data-chart', 'href'];
+    let target = el, sel = null;
+    if (el.tagName.toLowerCase() === 'svg' && el.closest('[data-chart]')) { target = el.closest('[data-chart]'); sel = `[data-chart="${CSS.escape(target.dataset.chart)}"] svg`; }
+    else if (el.tagName.toLowerCase() === 'summary') sel = '#methods summary';
+    else if (el.id) sel = `#${CSS.escape(el.id)}`;
+    else for (const a of attrs) if (el.hasAttribute(a)) { sel = `${el.tagName.toLowerCase()}[${a}="${CSS.escape(el.getAttribute(a))}"]`; break; }
+    if (!sel) return null;
+    const idx = [...document.querySelectorAll(sel)].indexOf(el.tagName.toLowerCase() === 'svg' ? el : el);
+    return { sel, idx: Math.max(0, idx) };
+  }
+
   function render() {
     const r = MX.compute(state.data, state.M);
     state.r = r;
+    const keep = { x: window.scrollX, y: window.scrollY, focus: focusKey(document.activeElement), methodsOpen: !!(document.querySelector('#methods details') || {}).open };
     $('#app').innerHTML = [summary(r), marketsSection(r), serviceSection(r), trendsSection(r), investSection(r), coordinatorSection(r), reconcileSection(), qualitySection(), definitionsSection(), methodsSection(r), footer()].join('');
     drawCharts(r);
     // Links to the collapsed Methods area open it first.
@@ -96,6 +187,12 @@
     document.querySelectorAll('[data-filter]').forEach(b => b.addEventListener('click', () => {
       setCoordFilter(b.dataset.filter);
     }));
+    if (keep.methodsOpen) openMethods();
+    window.scrollTo(keep.x, keep.y);
+    if (keep.focus) {
+      const el = document.querySelectorAll(keep.focus.sel)[keep.focus.idx];
+      if (el) el.focus({ preventScroll: true });
+    }
   }
 
   function openMethods() { const d = document.querySelector('#methods details'); if (d) d.open = true; }
@@ -136,9 +233,9 @@
     const c = r.coordinators;
     const flagged = c.list.filter(x => x.flagged);
     if (!flagged.length) return '';
-    const byMk = {};
-    for (const x of flagged) (byMk[x.market] = byMk[x.market] || []).push(x.name);
-    const groups = Object.entries(byMk).map(([mk, names]) => `<b>${esc(mk)}</b>${c.marketIssues.includes(mk) ? ' (every coordinator: market issue)' : ''}: ${esc(list(names))}`);
+    const byMk = new Map(); // keyed by market name
+    for (const x of flagged) { if (!byMk.has(x.market)) byMk.set(x.market, []); byMk.get(x.market).push(x.name); }
+    const groups = [...byMk].map(([mk, names]) => `<b>${esc(mk)}</b>${c.marketIssues.includes(mk) ? ' (every coordinator: market issue)' : ''}: ${esc(list(names))}`);
     return `<li>${chip('bad', 'Support', 'Coordinators with any target off target (red)')} <b>${flagged.length} coordinator${flagged.length === 1 ? '' : 's'} flagged for support</b>: ${groups.join('; ')}. ${link('#coordinators', 'Show them in the table', 'Flagged')}</li>`;
   }
 
@@ -156,7 +253,7 @@
     // Worded so it is not read as a change in the year-to-date value above it.
     const tileDir = key => {
       const x = co.dir && co.dir.measures[key];
-      if (!x || !x.dir) return '<span class="dir">no trend until June</span>';
+      if (!x || !x.dir) return state.data.months.length < 6 ? `<span class="dir">no trend until ${esc(trendStart())}</span>` : '<span class="dir">no trend: data missing</span>';
       const arrow = x.delta > 0 ? '▲' : x.delta < 0 ? '▼' : '■';
       return `<span class="dir ${x.dir}" title="Latest 3 months ${fmtMeasure(key, x.cur)} vs ${prev3} ${fmtMeasure(key, x.prev)}"><span class="dir-label">Last 3 months vs ${prev3}</span>${arrow} ${signed(x.delta, 1, key === 'res' ? ' h' : ' pts')} · ${x.dir}</span>`;
     };
@@ -352,13 +449,25 @@
     </section>`;
   }
 
+  // The earlier leadership report being reconciled (config.js), or null when none is set.
+  function leadershipUpdate() {
+    const u = cfg.LEADERSHIP_UPDATE;
+    if (!u || !u.name || !isNum(u.reportedCompletionRate)) return null;
+    const reviewed = /^\d{4}-\d{2}-\d{2}$/.test(u.lastReviewed || '') ? new Date(`${u.lastReviewed}T12:00:00`).toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric' }) : null;
+    return { name: String(u.name), reported: pct(u.reportedCompletionRate, 0), target: isNum(u.comparedTarget) ? pct(u.comparedTarget, 0) : null, reviewed };
+  }
+
   function reconcileSection() {
     const rc = state.checks.reconciliation;
     const compT = targetValue('completion');
     const extra = rc.byMarket.filter(m => isNum(m.extraWithin)).reduce((s, m) => s + m.extraWithin, 0);
+    const lu = leadershipUpdate();
+    const intro = lu
+      ? `The ${esc(lu.name)} reported a ${lu.reported} year-to-date “completion rate”${lu.target ? ` against a ${lu.target} target` : ''}. That ${lu.reported} is the coordinators' logged share of requests closed within SLA, not the completion rate. `
+      : '';
     return `<section id="reconcile">
       <div class="section-head"><div><h2>Why do two reports show different numbers?</h2></div></div>
-      <div class="card"><p style="margin:0">The September 4 leadership update reported a 93% year-to-date “completion rate” against a 90% target. That 93% is the coordinators' logged share of requests closed within SLA, not the completion rate. The official figures (Monthly Performance) are a <b>completion rate of ${pct(rc.completionRate)}</b>${compT === null ? '' : `, ${rc.completionRate >= compT ? 'meeting' : 'below'} the ${num(compT)}% target`}, and <b>SLA compliance of ${pct(rc.sla)}</b> (target ${targetLabel('sla')}). The coordinators' logs record about ${int(Math.round(extra))} more requests within SLA than the official rates, so figures read straight from them overstate SLA. Details: <a href="#methods">Methods and data checks</a>.</p></div>
+      <div class="card"><p style="margin:0">${intro}The official figures (Monthly Performance) are a <b>completion rate of ${pct(rc.completionRate)}</b>${compT === null ? '' : `, ${rc.completionRate >= compT ? 'meeting' : 'below'} the ${num(compT)}% target`}, and <b>SLA compliance of ${pct(rc.sla)}</b> (target ${targetLabel('sla')}). The coordinators' logs record about ${int(Math.round(extra))} more requests within SLA than the official rates, so figures read straight from them overstate SLA. Details: <a href="#methods">Methods and data checks</a>.</p>${lu && lu.reviewed ? `<p class="small muted" style="margin:8px 0 0">Figures from the ${esc(lu.name)} last checked ${esc(lu.reviewed)}.</p>` : ''}</div>
     </section>`;
   }
 
@@ -367,25 +476,29 @@
     const rc = state.checks.reconciliation;
     const compT = targetValue('completion');
     const asOf = monthLabel(state.checks.asOf, true);
+    const firstMonth = monthLabel(state.data.months[0]).split(' ')[0];
+    const lu = leadershipUpdate();
+    const reported = lu ? lu.reported : null;
+    const noneWaiting = rc.byMarket.filter(m => !(m.waiting > 0)).map(m => m.mk);
     return `      <div class="card">
         <div class="recon">
-          <div class="tile"><div class="label">Official completion rate (Monthly Performance)</div><div class="value">${pct(rc.completionRate)}</div><div class="sub">${int(rc.completed)} completed ÷ ${int(rc.received)} received, Jan–${asOf.split(' ')[0]}. ${compT === null ? '' : chip(rc.completionRate >= compT ? 'good' : rc.completionRate >= compT - MX.AMBER.completion ? 'warn' : 'bad', `${rc.completionRate >= compT ? 'Meets' : 'Below'} ${num(compT)}% target`)}</div></div>
+          <div class="tile"><div class="label">Official completion rate (Monthly Performance)</div><div class="value">${pct(rc.completionRate)}</div><div class="sub">${int(rc.completed)} completed ÷ ${int(rc.received)} received, ${firstMonth}–${asOf.split(' ')[0]}. ${compT === null ? '' : chip(rc.completionRate >= compT ? 'good' : rc.completionRate >= compT - MX.AMBER.completion ? 'warn' : 'bad', `${rc.completionRate >= compT ? 'Meets' : 'Below'} ${num(compT)}% target`)}</div></div>
           <div class="tile"><div class="label">Official SLA compliance (Monthly Performance)</div><div class="value">${pct(rc.sla)}</div><div class="sub">SLA Met %, weighted by requests completed${rc.slaBlanks ? `; ${rc.slaBlanks} blank month excluded` : ''}. Target ${targetLabel('sla')}.</div></div>
-          <div class="tile"><div class="label">Within-SLA share of completed requests (Activity Log)</div><div class="value">${pct(rc.logWithinShare)}</div><div class="sub">${int(rc.logWithin)} completed within SLA ÷ ${int(rc.logCompleted)} completed, year to date through ${asOf}. The leadership update called this the “completion rate” (93%).</div></div>
+          <div class="tile"><div class="label">Within-SLA share of completed requests (Activity Log)</div><div class="value">${pct(rc.logWithinShare)}</div><div class="sub">${int(rc.logWithin)} completed within SLA ÷ ${int(rc.logCompleted)} completed, year to date through ${asOf}.${lu ? ` The ${esc(lu.name)} called this the “completion rate” (${reported}).` : ''}</div></div>
         </div>
         ${(() => {
           const ok = rc.byMarket.filter(m => isNum(m.extraWithin));
           const extra = ok.reduce((s, m) => s + m.extraWithin, 0);
           const expected = rc.logWithin - extra;
-          return `<h3 style="margin:16px 0 4px">Why the completion rate differs: 93% vs ${pct(rc.completionRate)}</h3>
-        <p class="small" style="margin:0 0 8px">They are different measures. ${pct(rc.logWithinShare)} is requests closed within SLA ÷ requests <i>completed</i> (Activity Log). ${pct(rc.completionRate)} is requests completed ÷ requests <i>received</i> (Monthly Performance). The leadership update put an SLA figure under the completion-rate label and compared it with 90%, which is the SLA target. The real completion rate is ${pct(rc.completionRate)}${compT === null ? '' : `, ${rc.completionRate >= compT ? 'meeting' : 'below'} its ${num(compT)}% target`}. The 93% should be compared with SLA compliance, below.</p>
+          return `${lu ? `<h3 style="margin:16px 0 4px">Why the completion rate differs: ${reported} vs ${pct(rc.completionRate)}</h3>
+        <p class="small" style="margin:0 0 8px">They are different measures. ${pct(rc.logWithinShare)} is requests closed within SLA ÷ requests <i>completed</i> (Activity Log). ${pct(rc.completionRate)} is requests completed ÷ requests <i>received</i> (Monthly Performance). The ${esc(lu.name)} put an SLA figure under the completion-rate label${lu.target ? ` and compared it with ${lu.target}${lu.target === targetLabel('sla').replace('≥', '') ? ', which is the SLA target' : ''}` : ''}. The real completion rate is ${pct(rc.completionRate)}${compT === null ? '' : `, ${rc.completionRate >= compT ? 'meeting' : 'below'} its ${num(compT)}% target`}. The ${reported} should be compared with SLA compliance, below.</p>` : ''}
         <h3 style="margin:16px 0 4px">Why SLA compliance differs: ${pct(rc.logWithinShare)} vs ${pct(rc.sla)}</h3>
         <ul class="small" style="margin:0 0 8px;padding-left:18px">
           <li><b>Same measure, same period, different source.</b> Both are the share of completed requests closed within SLA, January to ${asOf}. ${pct(rc.logWithinShare)} adds up the coordinators' logs (Activity Log, entered by center managers). ${pct(rc.sla)} comes from the market monthly report (Monthly Performance), which is confirmed correct.</li>
           <li><b>In requests.</b> At the official market rates, the coordinators' ${int(rc.logCompleted)} completed requests would include about ${int(Math.round(expected))} closed within SLA. Their logs record ${int(rc.logWithin)}: about <b>${int(Math.round(extra))} more</b>. That is the whole gap (by market in the table).</li>
           <li><b>Ruled out.</b> Completed counts differ by only ${int(Math.abs(rc.completed - rc.logCompleted))} requests (${int(rc.completed)} vs ${int(rc.logCompleted)})${rc.slaBlanks ? ', and the blank SLA month moves the official figure by under 1 pt' : ''}. Neither explains it.</li>
-          <li><b>Possible reason (not confirmed).</b> The logs may start the SLA clock when a request is assigned to a coordinator, not when it is received, so time spent waiting for assignment is not counted. This fits the pattern: the extra requests appear in the markets that have requests waiting for assignment, and not in Minneapolis, which has none.</li>
-          <li><b>What this website does.</b> Uses ${pct(rc.sla)} as SLA compliance and scales coordinator SLA to match. Figures read straight from the Activity Log, including the leadership update's 93%, overstate SLA.</li>
+          <li><b>Possible reason (not confirmed).</b> The logs may start the SLA clock when a request is assigned to a coordinator, not when it is received, so time spent waiting for assignment is not counted. This fits the pattern: the extra requests appear in the markets that have requests waiting for assignment${noneWaiting.length ? `, and not in ${esc(list(noneWaiting))}, which ${noneWaiting.length === 1 ? 'has' : 'have'} none` : ''}.</li>
+          <li><b>What this website does.</b> Uses ${pct(rc.sla)} as SLA compliance and scales coordinator SLA to match. Figures read straight from the Activity Log${lu ? `, including the ${esc(lu.name)}'s ${reported}` : ''}, overstate SLA.</li>
         </ul>
         <table class="small" style="max-width:720px"><thead><tr><th>Market</th><th class="n">SLA compliance<br><span class="muted">Monthly Performance</span></th><th class="n">Within-SLA share<br><span class="muted">Activity Log</span></th><th class="n">Gap</th><th class="n">Extra requests<br><span class="muted">logged within SLA</span></th><th class="n">Waiting for<br><span class="muted">assignment</span></th></tr></thead><tbody>
           ${rc.byMarket.map(m => `<tr><td>${esc(m.mk)}</td><td class="n">${pct(m.mktSla)}</td><td class="n">${pct(m.logSla)}</td><td class="n">${isNum(m.logSla) && isNum(m.mktSla) ? signed(m.logSla - m.mktSla, 1, ' pts') : '—'}</td><td class="n">${isNum(m.extraWithin) ? signed(m.extraWithin, 0, '') : '—'}</td><td class="n">${m.waiting > 0 ? int(m.waiting) : `none <span class="muted">(${int(-m.waiting)} reassigned)</span>`}</td></tr>`).join('')}
@@ -445,7 +558,7 @@
     const info = allIssues().filter(i => i.level === 'info');
     const rows = [
       ['Straight-line goal pace', 'Year-to-date completed ÷ FY goal, divided by share of year elapsed (months of data ÷ 12). Assumes completions are spread evenly; no prior-year data exists for a seasonal curve. Runs low while volume ramps up.', 'Monthly Performance, 2026 Goals', 'Context only'],
-      ['Summary direction arrows', 'Completion rate, SLA and CSAT tiles: latest 3 months against the 3 before, all markets together, weighted by volume (from June). Projected year-end tile: change since the projection 3 months earlier.', 'Monthly Performance', 'Better / worse'],
+      ['Summary direction arrows', `Completion rate, SLA and CSAT tiles: latest 3 months against the 3 before, all markets together, weighted by volume (from ${trendStart()}). Projected year-end tile: change since the projection 3 months earlier.`, 'Monthly Performance', 'Better / worse'],
       ['Coordinator SLA', 'Completed within SLA ÷ completed for each coordinator, scaled within each market so the coordinators together match the market SLA Met % for the same months. Keeps each coordinator\'s position relative to peers.', 'Coordinator Activity, scaled to Monthly Performance', bandLabel('sla')],
       ['Averaging', 'Year-to-date and company figures are weighted by volume: SLA, CSAT and resolution time by requests completed.', '—', '—'],
     ];
@@ -453,7 +566,7 @@
       <details class="card methods">
         <summary><span class="methods-title">Methods and data checks</span> <span class="muted small">How the figures are calculated and reconciled, for analysts.</span></summary>
         <h3>Coordinator methods</h3>
-        <p class="small">Coordinator SLA is matched to Monthly Performance: each coordinator's share of completed requests closed within SLA is scaled so the market total equals the market's SLA Met % for the same months (${state.data.markets.map(mk => `${esc(mk)} ×${((c.slaFactor || {})[mk] || 1).toFixed(3)}`).join(', ')}). Projected year-end is a market-adjusted average: there is no monthly data per coordinator, so each coordinator's straight-line pace is multiplied by their market's trend (market projected year-end ÷ market straight-line pace), assuming they grew at their market's rate${c.list.length ? ` (${state.data.markets.map(mk => c.list.find(x => x.market === mk)).filter(Boolean).map(x => `${esc(x.market)} ×${x.trend.toFixed(3)}`).join(', ')})` : ''}.</p>
+        <p class="small">Coordinator SLA is matched to Monthly Performance: each coordinator's share of completed requests closed within SLA is scaled so the market total equals the market's SLA Met % for the same months (${state.data.markets.map(mk => `${esc(mk)} ×${(c.slaFactor && Object.hasOwn(c.slaFactor, mk) ? c.slaFactor[mk] : 1).toFixed(3)}`).join(', ')}). Projected year-end is a market-adjusted average: there is no monthly data per coordinator, so each coordinator's straight-line pace is multiplied by their market's trend (market projected year-end ÷ market straight-line pace), assuming they grew at their market's rate${c.list.length ? ` (${state.data.markets.map(mk => c.list.find(x => x.market === mk)).filter(Boolean).map(x => `${esc(x.market)} ×${x.trend.toFixed(3)}`).join(', ')})` : ''}.</p>
         <h3>Why the reports differ: full reconciliation</h3>
         <p class="small">This website uses the Monthly Performance definitions: <b>completion rate = completed ÷ received</b> and <b>SLA compliance = SLA Met %</b>.</p>
         ${reconcileDetail()}
@@ -470,10 +583,15 @@
 
   // ---------- events ----------
   // No month selector: the dashboard always shows the latest month in the source.
-  $('#refresh').addEventListener('click', load);
-  $('#file').addEventListener('change', e => { if (e.target.files[0]) { state.file = e.target.files[0]; load(); } });
+  $('#refresh').addEventListener('click', () => load());
+  $('#live').addEventListener('click', useLive);
+  $('#file').addEventListener('change', e => {
+    const f = e.target.files[0];
+    e.target.value = ''; // so choosing the same file again still triggers a load
+    if (f) load(f);
+  });
   if (cfg.GOOGLE_SHEET_ID && cfg.AUTO_REFRESH_MINUTES > 0) {
-    state.timer = setInterval(() => { if (!state.file) load(); }, cfg.AUTO_REFRESH_MINUTES * 60000);
+    state.timer = setInterval(() => { if (!state.file && !document.hidden) load(); }, cfg.AUTO_REFRESH_MINUTES * 60000);
   }
   load();
 })();

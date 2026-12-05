@@ -2,6 +2,8 @@
 (function () {
   'use strict';
   const NS = 'http://www.w3.org/2000/svg';
+  // Series names come from the workbook, so they are escaped before going into the tooltip HTML.
+  const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const el = (tag, attrs = {}, parent) => {
     const n = document.createElementNS(NS, tag);
     for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, v);
@@ -102,9 +104,9 @@
         if (v !== null) { dots[j].setAttribute('cx', x(i)); dots[j].setAttribute('cy', y(v)); }
       });
       const rows = series.map(s => ({ s, v: s.values[i] })).sort((a, b) => (b.v ?? -Infinity) - (a.v ?? -Infinity));
-      tip.innerHTML = `<div class="tt-title">${title} · ${monthLabel(months[i])}</div>` + rows.map(r =>
-        `<div class="tt-row"><span><i class="swatch" style="background:${r.s.color}"></i>${r.s.name}</span><b>${r.v === null ? 'blank' : fmt(r.v)}</b></div>`).join('') +
-        (target !== null && target !== undefined ? `<div class="tt-row"><span>Target</span><b>${fmt(target)}</b></div>` : '');
+      tip.innerHTML = `<div class="tt-title">${esc(title)} · ${esc(monthLabel(months[i]))}</div>` + rows.map(r =>
+        `<div class="tt-row"><span><i class="swatch" style="background:${esc(r.s.color)}"></i>${esc(r.s.name)}</span><b>${r.v === null ? 'blank' : esc(fmt(r.v))}</b></div>`).join('') +
+        (target !== null && target !== undefined ? `<div class="tt-row"><span>Target</span><b>${esc(fmt(target))}</b></div>` : '');
       tip.hidden = false;
       const box = svg.getBoundingClientRect();
       const px = clientX ?? box.left + (x(i) / W) * box.width;

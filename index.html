@@ -3,7 +3,9 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow">
   <title>Morrowlane Service Performance Monitor</title>
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
@@ -19,6 +21,7 @@
           <strong id="month">…</strong>
         </div>
         <button type="button" id="refresh" class="btn">Refresh data</button>
+        <button type="button" id="live" class="btn btn-ghost" hidden>Use live data</button>
         <label class="btn btn-ghost" title="Open a different copy of the workbook from your computer">
           Open workbook…
           <input type="file" id="file" accept=".xlsx" hidden>
@@ -39,7 +42,11 @@
     </nav>
   </header>
 
-  <main id="app" aria-live="polite">
+  <!-- Screen readers hear short load and refresh messages here, not the whole page. -->
+  <p id="status" class="sr-only" role="status" aria-live="polite"></p>
+  <div id="notice" class="notice-wrap"></div>
+
+  <main id="app">
     <div class="loading">Loading data…</div>
   </main>
 
