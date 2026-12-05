@@ -1,0 +1,10 @@
+# Data and documents stay out of the repo: the live site reads the Google Sheet.
+*.xlsx
+*.xls
+*.csv
+*.docx
+~$*
+.netlify/
+node_modules/
+.DS_Store
+Thumbs.db
